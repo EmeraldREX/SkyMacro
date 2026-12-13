@@ -1,0 +1,1 @@
+<resources><string name="service_description">手動で開始したときだけ、対象ゲームの画面を端末内で判定し、指定された移動操作を実行します。画面の保存・送信は行いません。</string></resources>
