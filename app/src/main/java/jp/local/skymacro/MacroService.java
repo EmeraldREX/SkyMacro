@@ -27,6 +27,10 @@ public class MacroService extends AccessibilityService {
     private boolean running=false, gestureBusy=false;
     private int generation=0, step=0, width, height, failures=0, gestureSerial=0;
     private String target;
+    private final java.util.ArrayDeque<String> history=new java.util.ArrayDeque<>();
+    private String treasureTapStatus="未実行";
+    private long runStarted;
+    private int treasureTaps;
     private long lastCapture=0, unknownSince=0, finishedSince=0, floorSince=0;
     private MapDetector.Frame floor, candidate;
     private MacroConfig config=new MacroConfig(MacroConfig.Field::def);
@@ -83,7 +87,8 @@ public class MacroService extends AccessibilityService {
         android.content.SharedPreferences prefs=getSharedPreferences("MainActivity",0);
         config=new MacroConfig(f->prefs.getInt(f.key(),MacroConfig.legacyWait(f.key())?prefs.getInt("interval",f.def()):f.def()));
         corridor=config.corridor();treasure=config.treasure();
-        recordStatus("実行中");
+        history.clear();runStarted=SystemClock.uptimeMillis();treasureTaps=0;treasureTapStatus="宝物庫未認識";
+        recordStatus("実行中");trace("開始");
         control.setText("停止");
         schedule(0,generation);
     }
@@ -91,9 +96,16 @@ public class MacroService extends AccessibilityService {
         boolean was=running;
         running=false; generation++; target=null; floor=null; candidate=null;
         if(control!=null)control.setText("開始");
-        if(message!=null){recordStatus(message);if(was){android.util.Log.w("SkyMacro",message);notifyUser(message);}}
+        if(message!=null){if(was)trace("停止："+message);recordStatus(message);if(was){android.util.Log.w("SkyMacro",message);notifyUser(message);}}
     }
     private void recordStatus(String s){getSharedPreferences("MainActivity",0).edit().putString("lastStatus",s).apply();}
+    private void trace(String message){
+        String line=String.format(java.util.Locale.ROOT,"+%.2fs %s",Math.max(0,SystemClock.uptimeMillis()-runStarted)/1000.0,message);
+        history.addLast(line);while(history.size()>40)history.removeFirst();
+        android.util.Log.d("SkyMacro",line);
+        getSharedPreferences("MainActivity",0).edit().putString("history",String.join("\n",history)).putString("treasureTapStatus",treasureTapStatus).putInt("treasureTaps",treasureTaps).apply();
+    }
+    private String mapName(int map){return map==MapDetector.TREASURE?"宝物庫":map==MapDetector.CORRIDOR?"回廊":"不明";}
     private boolean valid(int id){return running && id==generation;}
     private boolean check(int id){
         if(!valid(id))return false;
@@ -137,14 +149,16 @@ public class MacroService extends AccessibilityService {
         long now=SystemClock.uptimeMillis();
         if(frame.map()==MapDetector.UNKNOWN){
             candidate=null;
-            if(unknownSince==0)unknownSince=now;
+            if(unknownSince==0){unknownSince=now;trace("マップ不明・暗転待ち（次の操作は保留）");}
             if(now-unknownSince>config.get("unknown"))stop("マップを設定時間内に認識できなかったため停止");else schedule(config.get("poll"),id);
             return;
         }
+        if(unknownSince!=0)trace("マップ認識復帰："+mapName(frame.map()));
         unknownSince=0;
         if(!MapDetector.sameFloor(floor,frame)){
-            if(!MapDetector.sameFloor(candidate,frame)){candidate=frame;schedule(config.get("settle"),id);return;}
-            floor=frame;candidate=null;step=0;finishedSince=0;floorSince=now;
+            if(!MapDetector.sameFloor(candidate,frame)){candidate=frame;trace("階層確認中："+mapName(frame.map()));schedule(config.get("settle"),id);return;}
+            if(frame.map()==MapDetector.TREASURE)treasureTapStatus="宝物庫認識・タップ待ち";
+            floor=frame;candidate=null;step=0;finishedSince=0;floorSince=now;trace("階層確定："+mapName(frame.map())+"（操作を1番から開始）");
         }else candidate=null;
         if(now-floorSince>config.get("floorLimit")){stop("同一階層の滞在上限に達したため停止");return;}
         MacroConfig.Step[] route=floor.map()==MapDetector.CORRIDOR?corridor:treasure;
@@ -161,6 +175,8 @@ public class MacroService extends AccessibilityService {
     private void afterAction(int id,MacroConfig.Step action){
         gestureBusy=false;
         if(!check(id))return;
+        if(action.tap() && floor.map()==MapDetector.TREASURE){treasureTaps++;treasureTapStatus="Androidタップ完了通知を受信（ゲーム内の発動は未確認）";}
+        trace(mapName(floor.map())+" "+(step+1)+"番 "+(action.tap()?"タップ":"移動")+" 完了");
         if(floor.map()==MapDetector.CORRIDOR || step<2)step++;
         long delay=action.waitAfter();
         if(floor.map()==MapDetector.CORRIDOR && step==corridor.length)delay+=config.get("corridorEnd");
@@ -168,6 +184,8 @@ public class MacroService extends AccessibilityService {
     }
     private void tap(MacroConfig.Step action,int id){
         float x=width*action.x()/10000f,y=height*action.y()/10000f;
+        if(floor.map()==MapDetector.TREASURE)treasureTapStatus="タップ送信中";
+        trace(mapName(floor.map())+" "+(step+1)+"番 タップ開始 X="+Math.round(x)+" Y="+Math.round(y)+" "+action.duration()+"ms");
         Path p=new Path(); p.moveTo(x,y);
         send(new GestureDescription.StrokeDescription(p,0,action.duration()),id,()->afterAction(id,action));
     }
@@ -177,7 +195,7 @@ public class MacroService extends AccessibilityService {
         Path p=new Path();
         p.moveTo(plan.xy[0],plan.xy[1]);
         for(int i=2;i<plan.xy.length;i+=2) p.lineTo(plan.xy[i],plan.xy[i+1]);
-        android.util.Log.d("SkyMacro","step="+step+" angle="+action.angle()+" hold="+action.duration());
+        trace(mapName(floor.map())+" "+(step+1)+"番 移動開始 "+action.angle()+"度 "+action.duration()+"ms");
         // No continued strokes: Android always schedules the final ACTION_UP.
         send(new GestureDescription.StrokeDescription(p,0,plan.duration),id,()->afterAction(id,action));
     }
