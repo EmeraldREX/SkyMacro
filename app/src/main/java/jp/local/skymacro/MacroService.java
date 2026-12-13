@@ -25,12 +25,14 @@ public class MacroService extends AccessibilityService {
     private WindowManager wm;
     private Button control;
     private boolean running=false, gestureBusy=false;
-    private int generation=0, step=0, width, height, interval=100, failures=0, gestureSerial=0;
+    private int generation=0, step=0, width, height, failures=0, gestureSerial=0;
     private String target;
     private long lastCapture=0, unknownSince=0, finishedSince=0, floorSince=0;
     private MapDetector.Frame floor, candidate;
-    private static final int[][] CORRIDOR={{0,-1,500},{-1,-1,1200},{0,0,80},{1,-1,1300},{0,-1,600}};
-    private static final int[][] TREASURE={{0,-1,3000},{0,0,80},{0,-1,2000}};
+    private MacroConfig config=new MacroConfig(MacroConfig.Field::def);
+    private MacroConfig.Step[] corridor=config.corridor(), treasure=config.treasure();
+    public void stopMacro(){stop("手動停止");}
+    public void setControlVisible(boolean visible){if(control!=null)control.setVisibility(visible?android.view.View.VISIBLE:android.view.View.GONE);}
 
     @Override protected void onServiceConnected(){
         super.onServiceConnected(); instance=this;
@@ -42,7 +44,7 @@ public class MacroService extends AccessibilityService {
         p.gravity=Gravity.LEFT|Gravity.CENTER_VERTICAL;
         p.x=0; p.y=0;
         control.setOnClickListener(v->{if(running) stop("停止しました"); else start();});
-        try {wm.addView(control,p);} catch(RuntimeException e){disableSelf();}
+        try {wm.addView(control,p);} catch(RuntimeException e){recordStatus("操作ボタンを表示できませんでした");notifyUser("操作ボタンを表示できませんでした");}
     }
     @Override public void onAccessibilityEvent(AccessibilityEvent event){
         if(running && event.getEventType()==AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED){
@@ -78,7 +80,10 @@ public class MacroService extends AccessibilityService {
         target=pkg;
         if(!isSafe()){notifyUser("ゲーム画面を確認できません");return;}
         running=true; generation++; floor=null; candidate=null; step=0; failures=0; unknownSince=SystemClock.uptimeMillis(); finishedSince=0;
-        interval=Math.max(0,Math.min(2000,getSharedPreferences("MainActivity",0).getInt("interval",100)));
+        android.content.SharedPreferences prefs=getSharedPreferences("MainActivity",0);
+        config=new MacroConfig(f->prefs.getInt(f.key(),MacroConfig.legacyWait(f.key())?prefs.getInt("interval",f.def()):f.def()));
+        corridor=config.corridor();treasure=config.treasure();
+        recordStatus("実行中");
         control.setText("停止");
         schedule(0,generation);
     }
@@ -86,8 +91,9 @@ public class MacroService extends AccessibilityService {
         boolean was=running;
         running=false; generation++; target=null; floor=null; candidate=null;
         if(control!=null)control.setText("開始");
-        if(was && message!=null){android.util.Log.w("SkyMacro",message);notifyUser(message);}
+        if(message!=null){recordStatus(message);if(was){android.util.Log.w("SkyMacro",message);notifyUser(message);}}
     }
+    private void recordStatus(String s){getSharedPreferences("MainActivity",0).edit().putString("lastStatus",s).apply();}
     private boolean valid(int id){return running && id==generation;}
     private boolean check(int id){
         if(!valid(id))return false;
@@ -98,7 +104,7 @@ public class MacroService extends AccessibilityService {
     private void schedule(long delay,int id){if(valid(id))handler.postDelayed(()->capture(id),Math.max(0,delay));}
     private void capture(int id){
         if(!check(id))return;
-        long now=SystemClock.uptimeMillis(); long remaining=350-(now-lastCapture);
+        long now=SystemClock.uptimeMillis(); long remaining=config.get("poll")-(now-lastCapture);
         if(remaining>0){schedule(remaining,id);return;}
         lastCapture=now;
         try{
@@ -126,52 +132,54 @@ public class MacroService extends AccessibilityService {
             });
         }catch(RuntimeException e){failed(id);}
     }
-    private void failed(int id){if(!valid(id))return; if(++failures>=5)stop("画面取得に失敗しました。録画を停止して再試行してください");else schedule(500,id);}
+    private void failed(int id){if(!valid(id))return; if(++failures>=config.get("failures"))stop("画面取得に失敗しました。録画を停止して再試行してください");else schedule(config.get("retry"),id);}
     private void onFrame(MapDetector.Frame frame,int id){
         long now=SystemClock.uptimeMillis();
         if(frame.map()==MapDetector.UNKNOWN){
             candidate=null;
             if(unknownSince==0)unknownSince=now;
-            if(now-unknownSince>10000)stop("マップを10秒間認識できなかったため停止");else schedule(350,id);
+            if(now-unknownSince>config.get("unknown"))stop("マップを設定時間内に認識できなかったため停止");else schedule(config.get("poll"),id);
             return;
         }
         unknownSince=0;
         if(!MapDetector.sameFloor(floor,frame)){
-            if(!MapDetector.sameFloor(candidate,frame)){candidate=frame;schedule(500,id);return;}
+            if(!MapDetector.sameFloor(candidate,frame)){candidate=frame;schedule(config.get("settle"),id);return;}
             floor=frame;candidate=null;step=0;finishedSince=0;floorSince=now;
         }else candidate=null;
-        if(now-floorSince>90000){stop("同じ階層に90秒以上滞在したため停止");return;}
-        int[][] route=floor.map()==MapDetector.CORRIDOR?CORRIDOR:TREASURE;
+        if(now-floorSince>config.get("floorLimit")){stop("同一階層の滞在上限に達したため停止");return;}
+        MacroConfig.Step[] route=floor.map()==MapDetector.CORRIDOR?corridor:treasure;
         if(floor.map()==MapDetector.CORRIDOR && step>=route.length){
             if(finishedSince==0)finishedSince=now;
-            if(now-finishedSince>10000)stop("次の階層に移動できなかったため停止");else schedule(350,id);
+            if(now-finishedSince>config.get("exitLimit"))stop("次の階層に移動できなかったため停止");else schedule(config.get("poll"),id);
             return;
         }
-        int[] action=route[Math.min(step,route.length-1)];
-        if(action[0]==0 && action[1]==0)tap(id); else move(action[0],action[1],action[2],id);
+        MacroConfig.Step action=route[Math.min(step,route.length-1)];
+        try{if(action.tap())tap(action,id);else move(action,id);}
+        catch(IllegalArgumentException e){stop("スワイプ座標が画面外、または設定値が不正です");}
+        catch(RuntimeException e){stop("移動操作の作成に失敗しました");}
     }
-    private void afterAction(int id,boolean tap){
+    private void afterAction(int id,MacroConfig.Step action){
         gestureBusy=false;
         if(!check(id))return;
         if(floor.map()==MapDetector.CORRIDOR || step<2)step++;
-        long delay=tap?300:interval;
-        if(floor.map()==MapDetector.CORRIDOR && step==CORRIDOR.length)delay+=800;
+        long delay=action.waitAfter();
+        if(floor.map()==MapDetector.CORRIDOR && step==corridor.length)delay+=config.get("corridorEnd");
         schedule(delay,id);
     }
-    private void tap(int id){
-        float x=width*0.5833f,y=height*0.1777f;
+    private void tap(MacroConfig.Step action,int id){
+        float x=width*action.x()/10000f,y=height*action.y()/10000f;
         Path p=new Path(); p.moveTo(x,y);
-        send(new GestureDescription.StrokeDescription(p,0,80),id,()->afterAction(id,true));
+        send(new GestureDescription.StrokeDescription(p,0,action.duration()),id,()->afterAction(id,action));
     }
-    private void move(int dx,int dy,int duration,int id){
+    private void move(MacroConfig.Step action,int id){
         if(!check(id))return;
-        GesturePlan plan=GesturePlan.build(width,height,dx,dy,duration);
+        GesturePlan plan=GesturePlan.build(width,height,action.angle(),action.duration(),config.get("startX"),config.get("startY"),action.distance(),config.get("startHold"),config.get("dragTime"));
         Path p=new Path();
         p.moveTo(plan.xy[0],plan.xy[1]);
         for(int i=2;i<plan.xy.length;i+=2) p.lineTo(plan.xy[i],plan.xy[i+1]);
-        android.util.Log.d("SkyMacro","step="+step+" dx="+dx+" dy="+dy+" hold="+duration);
+        android.util.Log.d("SkyMacro","step="+step+" angle="+action.angle()+" hold="+action.duration());
         // No continued strokes: Android always schedules the final ACTION_UP.
-        send(new GestureDescription.StrokeDescription(p,0,plan.duration),id,()->afterAction(id,false));
+        send(new GestureDescription.StrokeDescription(p,0,plan.duration),id,()->afterAction(id,action));
     }
     private void send(GestureDescription.StrokeDescription stroke,int id,Runnable complete){
         if(!check(id))return;
@@ -182,7 +190,7 @@ public class MacroService extends AccessibilityService {
             gestureBusy=false;gestureSerial++;
             if(valid(id))stop("タッチ操作の完了通知がタイムアウトしました");
         };
-        handler.postDelayed(watchdog,stroke.getDuration()+1500);
+        handler.postDelayed(watchdog,stroke.getDuration()+config.get("watchdog"));
         try{
             boolean accepted=dispatchGesture(new GestureDescription.Builder().addStroke(stroke).build(),new GestureResultCallback(){
                 @Override public void onCompleted(GestureDescription g){

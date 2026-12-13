@@ -3,29 +3,67 @@ package jp.local.skymacro;
 import android.app.Activity;
 import android.os.Bundle;
 import android.content.Intent;
+import android.content.SharedPreferences;
 import android.provider.Settings;
 import android.graphics.Color;
+import android.text.InputType;
 import android.widget.*;
+import android.view.View;
+import java.util.*;
 
 public class MainActivity extends Activity {
+    private LinearLayout body;
+    private SharedPreferences prefs;
+    private final Map<String,EditText> inputs=new LinkedHashMap<>();
+    private TextView status;
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
+        prefs=getSharedPreferences("MainActivity",0);
         ScrollView scroll=new ScrollView(this);
-        LinearLayout body=new LinearLayout(this); body.setOrientation(LinearLayout.VERTICAL);
-        int p=(int)(24*getResources().getDisplayMetrics().density); body.setPadding(p,p,p,p); scroll.addView(body); scroll.setFitsSystemWindows(true); setContentView(scroll);
+        body=new LinearLayout(this);body.setOrientation(LinearLayout.VERTICAL);
+        int p=(int)(20*getResources().getDisplayMetrics().density);body.setPadding(p,p,p,p);
+        scroll.addView(body);scroll.setFitsSystemWindows(true);setContentView(scroll);
         body.setBackgroundColor(Color.WHITE);
-        text(body,"天空マクロ",28); text(body,"v0.1.1 / オフライン専用",15);
-        text(body,"1. 下のボタンからユーザー補助を有効にします。\n2. ゲームに戻り、天空回廊または天空宝物庫の開始地点で左側の「開始」を押します。\n3. 停止は同じボタン。ゲームを離れると停止します。",17);
-        Button permission=new Button(this); permission.setText("ユーザー補助設定を開く"); body.addView(permission);
-        permission.setOnClickListener(v->startActivity(new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)));
-        Button stop=new Button(this); stop.setText("マクロを停止・ボタンを隠す"); body.addView(stop);
-        stop.setOnClickListener(v->{ MacroService s=MacroService.instance; if(s!=null) s.disableSelf(); });
-        text(body,"設定（ミリ秒）",20);
-        EditText interval=new EditText(this); interval.setInputType(2); interval.setHint("スワイプ後の待機"); interval.setText(Integer.toString(getPreferences(0).getInt("interval",100))); body.addView(interval);
-        Button save=new Button(this); save.setText("待機時間を保存（0〜2000ms）"); body.addView(save);
-        save.setOnClickListener(v->{try {int n=Integer.parseInt(interval.getText().toString()); if(n<0||n>2000) throw new IllegalArgumentException(); getPreferences(0).edit().putInt("interval",n).apply(); Toast.makeText(this,"保存しました。次回開始時に適用します。",Toast.LENGTH_SHORT).show();}catch(Exception e){interval.setError("0〜2000を入力してください");}});
-        text(body,"回廊：↑0.5秒 → ↖1.2秒 → スキル → ↗1.3秒 → ↑0.6秒 → 0.8秒待機\n宝物庫：↑3秒 → スキル → ↑2秒ずつ繰り返す\nAndroid 11以上、縦画面専用。実機未検証。",16);
-        text(body,"通信権限・広告・アカウント・課金・録画保存なし。ユーザー補助は強力な権限です。利用後は無効化してください。ゲームの規約も確認してください。",15);
+        text("天空マクロ v0.1.2",26);
+        status=text("",14);
+        text("ゲームの開始地点で左の「開始」を押してください。停止してもユーザー補助は有効のままです。設定は保存後、次の開始から適用します。",16);
+        button("ユーザー補助設定を開く",()->startActivity(new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)));
+        button("マクロのみ停止",()->{MacroService s=MacroService.instance;if(s!=null)s.stopMacro();refresh();});
+        button("操作ボタンを表示",()->{MacroService s=MacroService.instance;if(s!=null)s.setControlVisible(true);else Toast.makeText(this,"先にユーザー補助を有効にしてください",Toast.LENGTH_SHORT).show();});
+        button("停止して操作ボタンを隠す",()->{MacroService s=MacroService.instance;if(s!=null){s.stopMacro();s.setControlVisible(false);}refresh();});
+        button("設定を保存",this::save);
+        text("共通設定",21);
+        for(String k:new String[]{"startX","startY","startHold","dragTime","settle","poll","retry","failures","unknown","floorLimit","exitLimit","watchdog","corridorEnd"})field(k);
+        text("天空回廊",22);
+        move("c0","1. 最初の直進");move("c1","2. 左斜め移動");tap("c2","3. スキル発動");move("c3","4. 右斜め移動");move("c4","5. 最後の直進");
+        text("天空宝物庫",22);
+        move("t0","1. 最初の直進");tap("t1","2. スキル発動");move("t2","3. マップが変わるまで繰り返す移動");
+        button("設定を保存",this::save);
+        button("初期値を入力欄に戻す（保存で反映）",()->{for(var f:MacroConfig.FIELDS.values())inputs.get(f.key()).setText(MacroConfig.format(f,f.def()));});
+        text("通信・広告・画像保存なし。Android 11以上・縦画面専用。座標は端末の全画面基準。画面外へ移動する設定は安全のため停止します。ゲームの規約を確認してください。",14);
     }
-    private void text(LinearLayout parent,String value,int size){TextView v=new TextView(this);v.setText(value);v.setTextSize(size);v.setTextColor(0xff20252b);v.setPadding(0,10,0,10);parent.addView(v);}
+    @Override protected void onResume(){super.onResume();refresh();}
+    private void refresh(){if(status!=null)status.setText((MacroService.instance==null?"ユーザー補助：無効":"ユーザー補助：有効")+"\n最後の状態："+prefs.getString("lastStatus","未実行"));}
+    private void move(String k,String label){text(label,18);for(String suffix:new String[]{"Angle","Duration","Distance","Wait"})field(k+suffix);}
+    private void tap(String k,String label){text(label,18);for(String suffix:new String[]{"X","Y","Duration","Wait"})field(k+suffix);}
+    private void field(String key){
+        MacroConfig.Field f=MacroConfig.FIELDS.get(key);
+        text(f.label()+" ["+MacroConfig.format(f,f.min())+"〜"+MacroConfig.format(f,f.max())+"]",14);
+        EditText e=new EditText(this);e.setSingleLine(true);
+        e.setInputType(InputType.TYPE_CLASS_NUMBER|(f.percent()?InputType.TYPE_NUMBER_FLAG_DECIMAL:0));
+        int old=MacroConfig.legacyWait(key)?prefs.getInt("interval",f.def()):f.def();
+        e.setText(MacroConfig.format(f,prefs.getInt(key,old)));body.addView(e);inputs.put(key,e);
+    }
+    private void save(){
+        Map<String,Integer> values=new LinkedHashMap<>();
+        for(var f:MacroConfig.FIELDS.values()){
+            EditText e=inputs.get(f.key());e.setError(null);
+            try{values.put(f.key(),MacroConfig.parse(f,e.getText().toString()));}
+            catch(Exception ex){e.setError("範囲内の数値を入力してください");e.requestFocus();e.requestRectangleOnScreen(new android.graphics.Rect(0,0,e.getWidth(),e.getHeight()),true);return;}
+        }
+        SharedPreferences.Editor editor=prefs.edit();for(var entry:values.entrySet())editor.putInt(entry.getKey(),entry.getValue());editor.apply();
+        Toast.makeText(this,"保存しました。次回開始時に適用します。",Toast.LENGTH_SHORT).show();
+    }
+    private TextView text(String value,int size){TextView v=new TextView(this);v.setText(value);v.setTextSize(size);v.setTextColor(0xff20252b);v.setPadding(0,10,0,6);body.addView(v);return v;}
+    private void button(String label,Runnable action){Button b=new Button(this);b.setText(label);b.setAllCaps(false);body.addView(b);b.setOnClickListener(v->action.run());}
 }
