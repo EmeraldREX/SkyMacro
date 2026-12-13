@@ -31,6 +31,7 @@ public class MacroService extends AccessibilityService {
     private String treasureTapStatus="未実行";
     private long runStarted;
     private int treasureTaps;
+    private final TreasureFlow treasureFlow=new TreasureFlow();
     private long lastCapture=0, unknownSince=0, finishedSince=0, floorSince=0;
     private MapDetector.Frame floor, candidate;
     private MacroConfig config=new MacroConfig(MacroConfig.Field::def);
@@ -85,9 +86,10 @@ public class MacroService extends AccessibilityService {
         if(!isSafe()){notifyUser("ゲーム画面を確認できません");return;}
         running=true; generation++; floor=null; candidate=null; step=0; failures=0; unknownSince=SystemClock.uptimeMillis(); finishedSince=0;
         android.content.SharedPreferences prefs=getSharedPreferences("MainActivity",0);
+        TreasureSettings.migrate(prefs);
         config=new MacroConfig(f->prefs.getInt(f.key(),MacroConfig.legacyWait(f.key())?prefs.getInt("interval",f.def()):f.def()));
         corridor=config.corridor();treasure=config.treasure();
-        history.clear();runStarted=SystemClock.uptimeMillis();treasureTaps=0;treasureTapStatus="宝物庫未認識";
+        treasureFlow.reset();history.clear();runStarted=SystemClock.uptimeMillis();treasureTaps=0;treasureTapStatus="宝物庫未認識";
         recordStatus("実行中");trace("開始");
         control.setText("停止");
         schedule(0,generation);
@@ -157,6 +159,7 @@ public class MacroService extends AccessibilityService {
         unknownSince=0;
         if(!MapDetector.sameFloor(floor,frame)){
             if(!MapDetector.sameFloor(candidate,frame)){candidate=frame;trace("階層確認中："+mapName(frame.map()));schedule(config.get("settle"),id);return;}
+            treasureFlow.reset();
             if(frame.map()==MapDetector.TREASURE)treasureTapStatus="宝物庫認識・タップ待ち";
             floor=frame;candidate=null;step=0;finishedSince=0;floorSince=now;trace("階層確定："+mapName(frame.map())+"（操作を1番から開始）");
         }else candidate=null;
@@ -167,6 +170,10 @@ public class MacroService extends AccessibilityService {
             if(now-finishedSince>config.get("exitLimit"))stop("次の階層に移動できなかったため停止");else schedule(config.get("poll"),id);
             return;
         }
+        if(floor.map()==MapDetector.TREASURE){
+            step=treasureFlow.next(now,config.get("tRetryDelay"),config.get("tRetryCount"));
+            if(step==1 && treasureFlow.hasTapped())trace("同じ宝物庫に滞在中：取得後タップを再試行");
+        }
         MacroConfig.Step action=route[Math.min(step,route.length-1)];
         try{if(action.tap())tap(action,id);else move(action,id);}
         catch(IllegalArgumentException e){stop("スワイプ座標が画面外、または設定値が不正です");}
@@ -175,9 +182,10 @@ public class MacroService extends AccessibilityService {
     private void afterAction(int id,MacroConfig.Step action){
         gestureBusy=false;
         if(!check(id))return;
-        if(action.tap() && floor.map()==MapDetector.TREASURE){treasureTaps++;treasureTapStatus="Androidタップ完了通知を受信（ゲーム内の発動は未確認）";}
+        if(action.tap() && floor.map()==MapDetector.TREASURE){treasureTaps++;treasureTapStatus="取得後タップ完了通知を受信（ゲーム内の効果は未確認）";}
         trace(mapName(floor.map())+" "+(step+1)+"番 "+(action.tap()?"タップ":"移動")+" 完了");
-        if(floor.map()==MapDetector.CORRIDOR || step<2)step++;
+        if(floor.map()==MapDetector.CORRIDOR)step++;
+        else treasureFlow.completed(step,SystemClock.uptimeMillis());
         long delay=action.waitAfter();
         if(floor.map()==MapDetector.CORRIDOR && step==corridor.length)delay+=config.get("corridorEnd");
         schedule(delay,id);
