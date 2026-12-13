@@ -3,9 +3,11 @@ set -eu
 cd "$(dirname "$0")/.."
 out=$(mktemp -d)
 trap 'rm -rf "$out"' EXIT
-javac -d "$out" app/src/main/java/jp/local/skymacro/MapDetector.java app/src/main/java/jp/local/skymacro/GesturePlan.java tests/DetectorTest.java app/src/main/java/jp/local/skymacro/MacroConfig.java tests/GesturePlanTest.java tests/MacroConfigTest.java
+javac -d "$out" app/src/main/java/jp/local/skymacro/MapDetector.java app/src/main/java/jp/local/skymacro/GesturePlan.java tests/DetectorTest.java app/src/main/java/jp/local/skymacro/MacroConfig.java tests/GesturePlanTest.java tests/MacroConfigTest.java app/src/main/java/jp/local/skymacro/TreasureFlow.java tests/TreasureFlowTest.java
 java -cp "$out" DetectorTest
 
 java -cp "$out" GesturePlanTest
 
 java -cp "$out" MacroConfigTest
+
+java -cp "$out" TreasureFlowTest
