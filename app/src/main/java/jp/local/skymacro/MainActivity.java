@@ -14,7 +14,7 @@ public class MainActivity extends Activity {
         LinearLayout body=new LinearLayout(this); body.setOrientation(LinearLayout.VERTICAL);
         int p=(int)(24*getResources().getDisplayMetrics().density); body.setPadding(p,p,p,p); scroll.addView(body); scroll.setFitsSystemWindows(true); setContentView(scroll);
         body.setBackgroundColor(Color.WHITE);
-        text(body,"天空マクロ",28); text(body,"v0.1.0 / オフライン専用",15);
+        text(body,"天空マクロ",28); text(body,"v0.1.1 / オフライン専用",15);
         text(body,"1. 下のボタンからユーザー補助を有効にします。\n2. ゲームに戻り、天空回廊または天空宝物庫の開始地点で左側の「開始」を押します。\n3. 停止は同じボタン。ゲームを離れると停止します。",17);
         Button permission=new Button(this); permission.setText("ユーザー補助設定を開く"); body.addView(permission);
         permission.setOnClickListener(v->startActivity(new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)));

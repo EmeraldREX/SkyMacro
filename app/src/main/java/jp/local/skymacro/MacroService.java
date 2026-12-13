@@ -25,7 +25,7 @@ public class MacroService extends AccessibilityService {
     private WindowManager wm;
     private Button control;
     private boolean running=false, gestureBusy=false;
-    private int generation=0, step=0, width, height, interval=100, failures=0;
+    private int generation=0, step=0, width, height, interval=100, failures=0, gestureSerial=0;
     private String target;
     private long lastCapture=0, unknownSince=0, finishedSince=0, floorSince=0;
     private MapDetector.Frame floor, candidate;
@@ -45,7 +45,12 @@ public class MacroService extends AccessibilityService {
         try {wm.addView(control,p);} catch(RuntimeException e){disableSelf();}
     }
     @Override public void onAccessibilityEvent(AccessibilityEvent event){
-        if(running && !isSafe()) stop("ゲーム画面から離れたため停止");
+        if(running && event.getEventType()==AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED){
+            // The accessibility overlay itself can emit window changes.
+            CharSequence pkg=event.getPackageName();
+            if(pkg!=null && !getPackageName().contentEquals(pkg) && !target.contentEquals(pkg) && !isSafe())
+                stop("ゲーム画面から離れたため停止");
+        }
     }
     @Override public void onInterrupt(){stop("操作が中断されました");}
     @Override public void onDestroy(){
@@ -81,7 +86,7 @@ public class MacroService extends AccessibilityService {
         boolean was=running;
         running=false; generation++; target=null; floor=null; candidate=null;
         if(control!=null)control.setText("開始");
-        if(was && message!=null)notifyUser(message);
+        if(was && message!=null){android.util.Log.w("SkyMacro",message);notifyUser(message);}
     }
     private boolean valid(int id){return running && id==generation;}
     private boolean check(int id){
@@ -155,52 +160,44 @@ public class MacroService extends AccessibilityService {
     }
     private void tap(int id){
         float x=width*0.5833f,y=height*0.1777f;
-        send(stroke(x,y,x,y,80,false),id,()->afterAction(id,true));
+        Path p=new Path(); p.moveTo(x,y);
+        send(new GestureDescription.StrokeDescription(p,0,80),id,()->afterAction(id,true));
     }
     private void move(int dx,int dy,int duration,int id){
-        float sx=width*.50f,sy=height*.65f,dist=width*.10f;
-        float scale=dx!=0 && dy!=0?0.70710678f:1f;
-        float ex=sx+dx*dist*scale,ey=sy+dy*dist*scale;
-        GestureDescription.StrokeDescription down=stroke(sx,sy,sx,sy,100,true);
-        send(down,id,()->{
-            if(!check(id)){release(down,sx,sy);return;}
-            GestureDescription.StrokeDescription drag=down.continueStroke(path(sx,sy,ex,ey),0,80,true);
-            send(drag,id,()->{
-                if(!check(id)){release(drag,ex,ey);return;}
-                hold(drag,ex,ey,duration,id);
-            });
-        });
-    }
-    private void hold(GestureDescription.StrokeDescription prev,float x,float y,int remaining,int id){
-        int part=Math.min(remaining,250);
-        boolean more=remaining>part;
-        GestureDescription.StrokeDescription next=prev.continueStroke(path(x,y,x,y),0,part,more);
-        send(next,id,()->{
-            if(!more){afterAction(id,false);return;}
-            if(!check(id)){release(next,x,y);return;}
-            hold(next,x,y,remaining-part,id);
-        });
-    }
-    private Path path(float x,float y,float ex,float ey){Path p=new Path();p.moveTo(x,y);if(x!=ex||y!=ey)p.lineTo(ex,ey);return p;}
-    private GestureDescription.StrokeDescription stroke(float x,float y,float ex,float ey,int ms,boolean more){return new GestureDescription.StrokeDescription(path(x,y,ex,ey),0,ms,more);}
-    private void release(GestureDescription.StrokeDescription prev,float x,float y){
-        try{
-            GestureDescription.StrokeDescription end=prev.continueStroke(path(x,y,x,y),0,1,false);
-            boolean accepted=dispatchGesture(new GestureDescription.Builder().addStroke(end).build(),new GestureResultCallback(){
-                @Override public void onCompleted(GestureDescription g){gestureBusy=false;}
-                @Override public void onCancelled(GestureDescription g){gestureBusy=false;}
-            },handler);
-            if(!accepted)gestureBusy=false;
-        }catch(RuntimeException e){gestureBusy=false;}
+        if(!check(id))return;
+        GesturePlan plan=GesturePlan.build(width,height,dx,dy,duration);
+        Path p=new Path();
+        p.moveTo(plan.xy[0],plan.xy[1]);
+        for(int i=2;i<plan.xy.length;i+=2) p.lineTo(plan.xy[i],plan.xy[i+1]);
+        android.util.Log.d("SkyMacro","step="+step+" dx="+dx+" dy="+dy+" hold="+duration);
+        // No continued strokes: Android always schedules the final ACTION_UP.
+        send(new GestureDescription.StrokeDescription(p,0,plan.duration),id,()->afterAction(id,false));
     }
     private void send(GestureDescription.StrokeDescription stroke,int id,Runnable complete){
+        if(!check(id))return;
         gestureBusy=true;
+        int serial=++gestureSerial;
+        Runnable watchdog=()->{
+            if(serial!=gestureSerial||!gestureBusy)return;
+            gestureBusy=false;gestureSerial++;
+            if(valid(id))stop("タッチ操作の完了通知がタイムアウトしました");
+        };
+        handler.postDelayed(watchdog,stroke.getDuration()+1500);
         try{
             boolean accepted=dispatchGesture(new GestureDescription.Builder().addStroke(stroke).build(),new GestureResultCallback(){
-                @Override public void onCompleted(GestureDescription g){try{complete.run();}catch(RuntimeException e){gestureBusy=false;if(valid(id))stop("タッチの継続に失敗しました");}}
-                @Override public void onCancelled(GestureDescription g){gestureBusy=false;if(valid(id))stop("タッチ操作が中断されたため停止");}
+                @Override public void onCompleted(GestureDescription g){
+                    if(serial!=gestureSerial)return;
+                    handler.removeCallbacks(watchdog);gestureBusy=false;
+                    if(!valid(id))return;
+                    try{complete.run();}catch(RuntimeException e){stop("タッチ完了後の処理でエラーが発生しました");}
+                }
+                @Override public void onCancelled(GestureDescription g){
+                    if(serial!=gestureSerial)return;
+                    handler.removeCallbacks(watchdog);gestureBusy=false;
+                    if(valid(id))stop("タッチ操作が中断されたため停止");
+                }
             },handler);
-            if(!accepted){gestureBusy=false;if(valid(id))stop("タッチ操作を開始できませんでした");}
-        }catch(RuntimeException e){gestureBusy=false;if(valid(id))stop("タッチ操作でエラーが発生しました");}
+            if(!accepted){handler.removeCallbacks(watchdog);gestureBusy=false;if(valid(id))stop("タッチ操作を開始できませんでした");}
+        }catch(RuntimeException e){handler.removeCallbacks(watchdog);gestureBusy=false;if(valid(id))stop("タッチ操作でエラーが発生しました");}
     }
 }
