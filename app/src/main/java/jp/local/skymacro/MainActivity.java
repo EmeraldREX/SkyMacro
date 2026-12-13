@@ -24,8 +24,16 @@ public class MainActivity extends Activity {
         int p=(int)(20*getResources().getDisplayMetrics().density);body.setPadding(p,p,p,p);
         scroll.addView(body);scroll.setFitsSystemWindows(true);setContentView(scroll);
         body.setBackgroundColor(Color.WHITE);
-        text("天空マクロ v0.1.2",26);
+        text("天空マクロ v0.1.3",26);
         status=text("",14);
+        button("直近の動作記録を表示・コピー",()->{
+            String log=diagnostics();
+            new android.app.AlertDialog.Builder(this).setTitle("動作記録").setMessage(log)
+                .setPositiveButton("閉じる",null).setNeutralButton("コピー",(d,w)->{
+                    android.content.ClipboardManager cb=getSystemService(android.content.ClipboardManager.class);
+                    cb.setPrimaryClip(android.content.ClipData.newPlainText("SkyMacro 動作記録",log));
+                }).show();
+        });
         text("ゲームの開始地点で左の「開始」を押してください。停止してもユーザー補助は有効のままです。設定は保存後、次の開始から適用します。",16);
         button("ユーザー補助設定を開く",()->startActivity(new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)));
         button("マクロのみ停止",()->{MacroService s=MacroService.instance;if(s!=null)s.stopMacro();refresh();});
@@ -37,13 +45,15 @@ public class MainActivity extends Activity {
         text("天空回廊",22);
         move("c0","1. 最初の直進");move("c1","2. 左斜め移動");tap("c2","3. スキル発動");move("c3","4. 右斜め移動");move("c4","5. 最後の直進");
         text("天空宝物庫",22);
+        button("宝物庫タップ安定化設定（保存で反映）",()->{inputs.get("t0Wait").setText("350");inputs.get("t1Duration").setText("150");Toast.makeText(this,"直進後待機350ms・タップ150msを入力しました。保存してください。",Toast.LENGTH_SHORT).show();});
         move("t0","1. 最初の直進");tap("t1","2. スキル発動");move("t2","3. マップが変わるまで繰り返す移動");
         button("設定を保存",this::save);
         button("初期値を入力欄に戻す（保存で反映）",()->{for(var f:MacroConfig.FIELDS.values())inputs.get(f.key()).setText(MacroConfig.format(f,f.def()));});
         text("通信・広告・画像保存なし。Android 11以上・縦画面専用。座標は端末の全画面基準。画面外へ移動する設定は安全のため停止します。ゲームの規約を確認してください。",14);
     }
     @Override protected void onResume(){super.onResume();refresh();}
-    private void refresh(){if(status!=null)status.setText((MacroService.instance==null?"ユーザー補助：無効":"ユーザー補助：有効")+"\n最後の状態："+prefs.getString("lastStatus","未実行"));}
+    private void refresh(){if(status!=null)status.setText((MacroService.instance==null?"ユーザー補助：無効":"ユーザー補助：有効")+"\n最後の状態："+prefs.getString("lastStatus","未実行")+"\n宝物庫タップ："+prefs.getString("treasureTapStatus","未実行")+"\n宝物庫タップ完了回数："+prefs.getInt("treasureTaps",0));}
+    private String diagnostics(){return "停止状態："+prefs.getString("lastStatus","未実行")+"\n宝物庫タップ："+prefs.getString("treasureTapStatus","未実行")+"\n完了回数："+prefs.getInt("treasureTaps",0)+"\n\n"+prefs.getString("history","記録なし");}
     private void move(String k,String label){text(label,18);for(String suffix:new String[]{"Angle","Duration","Distance","Wait"})field(k+suffix);}
     private void tap(String k,String label){text(label,18);for(String suffix:new String[]{"X","Y","Duration","Wait"})field(k+suffix);}
     private void field(String key){
