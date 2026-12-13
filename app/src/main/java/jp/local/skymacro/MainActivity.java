@@ -16,16 +16,19 @@ public class MainActivity extends Activity {
     private SharedPreferences prefs;
     private final Map<String,EditText> inputs=new LinkedHashMap<>();
     private TextView status;
+    private final Map<String,RouteEditor> routes=new LinkedHashMap<>();
+    private MacroConfig defaults;
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
         prefs=getSharedPreferences("MainActivity",0);
         TreasureSettings.migrate(prefs);
+        defaults=new MacroConfig(f->prefs.getInt(f.key(),MacroConfig.legacyWait(f.key())?prefs.getInt("interval",f.def()):f.def()));
         ScrollView scroll=new ScrollView(this);
         body=new LinearLayout(this);body.setOrientation(LinearLayout.VERTICAL);
         int p=(int)(20*getResources().getDisplayMetrics().density);body.setPadding(p,p,p,p);
         scroll.addView(body);scroll.setFitsSystemWindows(true);setContentView(scroll);
         body.setBackgroundColor(Color.WHITE);
-        text("天空マクロ v0.1.4",26);
+        text("天空マクロ v0.1.5",26);
         status=text("",14);
         button("直近の動作記録を表示・コピー",()->{
             String log=diagnostics();
@@ -44,18 +47,31 @@ public class MainActivity extends Activity {
         text("共通設定",21);
         for(String k:new String[]{"startX","startY","startHold","dragTime","settle","poll","retry","failures","unknown","floorLimit","exitLimit","watchdog","corridorEnd"})field(k);
         text("天空回廊",22);
-        move("c0","1. 最初の直進");move("c1","2. 左斜め移動");tap("c2","3. スキル発動");move("c3","4. 右斜め移動");move("c4","5. 最後の直進");
-        text("天空宝物庫",22);
-        button("宝物庫の取得後タップを中央に設定（保存で反映）",()->{inputs.get("t1X").setText("50");inputs.get("t1Y").setText("50");inputs.get("t0Wait").setText("350");inputs.get("t1Duration").setText("150");Toast.makeText(this,"中央・待機350ms・タップ150msを入力しました。保存してください。",Toast.LENGTH_SHORT).show();});
-        move("t0","1. 最初の直進");tap("t1","2. 宝取得後のクリック（初期値：画面中央）");move("t2","3. マップが変わるまで繰り返す移動");
-        text("宝物庫から出られない場合の再タップ",18);field("tRetryDelay");field("tRetryCount");
+        route("corridor",defaults.corridor(),true);
+        text("天空宝物庫：取得までの移動",22);
+        text("獲得メッセージを検出するまで最後の移動を繰り返します。",14);
+        route("approach",new MacroConfig.Step[]{defaults.treasure()[0]},false);
+        text("天空宝物庫：獲得メッセージを閉じる",22);
+        text("メッセージを認識したときだけタップし、消えたことを確認してから出口へ移動します。",14);
+        button("獲得メッセージの中央をタップする設定に戻す",()->{inputs.get("rewardX").setText("50");inputs.get("rewardY").setText("80.5");});
+        for(String k:new String[]{"rewardX","rewardY","t1Duration","t1Wait","rewardRetryDelay","rewardMaxAttempts"})field(k);
+        text("天空宝物庫：出口までの移動",22);
+        route("exit",new MacroConfig.Step[]{defaults.treasure()[2]},false);
         button("設定を保存",this::save);
-        button("初期値を入力欄に戻す（保存で反映）",()->{for(var f:MacroConfig.FIELDS.values())inputs.get(f.key()).setText(MacroConfig.format(f,f.def()));});
+        button("初期値を入力欄に戻す（保存で反映）",()->{
+            for(var f:MacroConfig.FIELDS.values()){EditText e=inputs.get(f.key());if(e!=null)e.setText(MacroConfig.format(f,f.def()));}
+            MacroConfig d=new MacroConfig(MacroConfig.Field::def);
+            routes.get("corridor").reset(d.corridor());routes.get("approach").reset(new MacroConfig.Step[]{d.treasure()[0]});routes.get("exit").reset(new MacroConfig.Step[]{d.treasure()[2]});
+        });
         text("通信・広告・画像保存なし。Android 11以上・縦画面専用。座標は端末の全画面基準。画面外へ移動する設定は安全のため停止します。ゲームの規約を確認してください。",14);
     }
     @Override protected void onResume(){super.onResume();refresh();}
     private void refresh(){if(status!=null)status.setText((MacroService.instance==null?"ユーザー補助：無効":"ユーザー補助：有効")+"\n最後の状態："+prefs.getString("lastStatus","未実行")+"\n宝物庫タップ："+prefs.getString("treasureTapStatus","未実行")+"\n宝物庫タップ完了回数："+prefs.getInt("treasureTaps",0));}
     private String diagnostics(){return "停止状態："+prefs.getString("lastStatus","未実行")+"\n宝物庫タップ："+prefs.getString("treasureTapStatus","未実行")+"\n完了回数："+prefs.getInt("treasureTaps",0)+"\n\n"+prefs.getString("history","記録なし");}
+    private void route(String name,MacroConfig.Step[] fallback,boolean allowTap){
+        RouteEditor e=new RouteEditor(this,RouteStore.read(prefs,name,fallback),allowTap);
+        routes.put(name,e);body.addView(e);
+    }
     private void move(String k,String label){text(label,18);for(String suffix:new String[]{"Angle","Duration","Distance","Wait"})field(k+suffix);}
     private void tap(String k,String label){text(label,18);for(String suffix:new String[]{"X","Y","Duration","Wait"})field(k+suffix);}
     private void field(String key){
@@ -69,11 +85,17 @@ public class MainActivity extends Activity {
     private void save(){
         Map<String,Integer> values=new LinkedHashMap<>();
         for(var f:MacroConfig.FIELDS.values()){
-            EditText e=inputs.get(f.key());e.setError(null);
+            EditText e=inputs.get(f.key());if(e==null)continue;e.setError(null);
             try{values.put(f.key(),MacroConfig.parse(f,e.getText().toString()));}
             catch(Exception ex){e.setError("範囲内の数値を入力してください");e.requestFocus();e.requestRectangleOnScreen(new android.graphics.Rect(0,0,e.getWidth(),e.getHeight()),true);return;}
         }
-        SharedPreferences.Editor editor=prefs.edit();for(var entry:values.entrySet())editor.putInt(entry.getKey(),entry.getValue());editor.apply();
+        Map<String,String> routeValues=new LinkedHashMap<>();
+        for(var entry:routes.entrySet()){
+            try{routeValues.put(entry.getKey(),RouteCodec.encode(entry.getValue().read()));}
+            catch(IllegalArgumentException ex){Toast.makeText(this,"移動設定の数値を確認してください",Toast.LENGTH_LONG).show();return;}
+        }
+        SharedPreferences.Editor editor=prefs.edit();for(var entry:values.entrySet())editor.putInt(entry.getKey(),entry.getValue());
+        for(var entry:routeValues.entrySet())editor.putString("route_"+entry.getKey(),entry.getValue());editor.apply();
         Toast.makeText(this,"保存しました。次回開始時に適用します。",Toast.LENGTH_SHORT).show();
     }
     private TextView text(String value,int size){TextView v=new TextView(this);v.setText(value);v.setTextSize(size);v.setTextColor(0xff20252b);v.setPadding(0,10,0,6);body.addView(v);return v;}
