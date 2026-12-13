@@ -31,7 +31,9 @@ public class MacroService extends AccessibilityService {
     private String treasureTapStatus="未実行";
     private long runStarted;
     private int treasureTaps;
-    private final TreasureFlow treasureFlow=new TreasureFlow();
+    private final RewardFlow rewardFlow=new RewardFlow();
+    private MacroConfig.Step[] approach, exit;
+    private boolean rewardTapInProgress=false;
     private long lastCapture=0, unknownSince=0, finishedSince=0, floorSince=0;
     private MapDetector.Frame floor, candidate;
     private MacroConfig config=new MacroConfig(MacroConfig.Field::def);
@@ -88,8 +90,11 @@ public class MacroService extends AccessibilityService {
         android.content.SharedPreferences prefs=getSharedPreferences("MainActivity",0);
         TreasureSettings.migrate(prefs);
         config=new MacroConfig(f->prefs.getInt(f.key(),MacroConfig.legacyWait(f.key())?prefs.getInt("interval",f.def()):f.def()));
-        corridor=config.corridor();treasure=config.treasure();
-        treasureFlow.reset();history.clear();runStarted=SystemClock.uptimeMillis();treasureTaps=0;treasureTapStatus="宝物庫未認識";
+        corridor=RouteStore.read(prefs,"corridor",config.corridor());
+        treasure=config.treasure();
+        approach=RouteStore.read(prefs,"approach",new MacroConfig.Step[]{treasure[0]});
+        exit=RouteStore.read(prefs,"exit",new MacroConfig.Step[]{treasure[2]});
+        rewardFlow.reset();rewardTapInProgress=false;history.clear();runStarted=SystemClock.uptimeMillis();treasureTaps=0;treasureTapStatus="宝物庫未認識";
         recordStatus("実行中");trace("開始");
         control.setText("停止");
         schedule(0,generation);
@@ -159,22 +164,42 @@ public class MacroService extends AccessibilityService {
         unknownSince=0;
         if(!MapDetector.sameFloor(floor,frame)){
             if(!MapDetector.sameFloor(candidate,frame)){candidate=frame;trace("階層確認中："+mapName(frame.map()));schedule(config.get("settle"),id);return;}
-            treasureFlow.reset();
+            rewardFlow.reset();rewardTapInProgress=false;
             if(frame.map()==MapDetector.TREASURE)treasureTapStatus="宝物庫認識・タップ待ち";
             floor=frame;candidate=null;step=0;finishedSince=0;floorSince=now;trace("階層確定："+mapName(frame.map())+"（操作を1番から開始）");
         }else candidate=null;
+        if(floor.map()==MapDetector.TREASURE){
+            RewardFlow.Decision decision=rewardFlow.observe(frame.reward(),config.get("rewardMaxAttempts"));
+            if(decision==RewardFlow.Decision.FAIL){
+                stop("獲得メッセージが閉じないため停止（タップ試行上限）");return;
+            }
+            if(decision==RewardFlow.Decision.TAP){
+                rewardTapInProgress=true;
+                treasureTapStatus="獲得メッセージ検出・閉じる操作";
+                trace("獲得メッセージ検出：クリック "+(rewardFlow.attempts()+1)+"回目");
+                try{tap(new MacroConfig.Step(true,0,config.get("t1Duration"),0,config.get("rewardX"),config.get("rewardY"),config.get("t1Wait")),id);}
+                catch(RuntimeException e){stop("獲得メッセージのタップ作成に失敗");}
+                return;
+            }
+            if(decision==RewardFlow.Decision.VERIFY){schedule(config.get("poll"),id);return;}
+            if(decision==RewardFlow.Decision.EXIT && rewardFlow.takeJustCleared()){
+                treasureTapStatus="獲得メッセージ消失を確認";
+                trace("獲得メッセージ消失：出口移動へ");step=0;floorSince=now;
+            }
+            if(now-floorSince>config.get("floorLimit")){stop(decision==RewardFlow.Decision.APPROACH?"宝取得画面が現れないため停止":"宝物庫から移動できないため停止");return;}
+            MacroConfig.Step[] route=decision==RewardFlow.Decision.EXIT?exit:approach;
+            step=Math.min(step,route.length-1);
+            execute(route[step],id);return;
+        }
         if(now-floorSince>config.get("floorLimit")){stop("同一階層の滞在上限に達したため停止");return;}
-        MacroConfig.Step[] route=floor.map()==MapDetector.CORRIDOR?corridor:treasure;
-        if(floor.map()==MapDetector.CORRIDOR && step>=route.length){
+        if(step>=corridor.length){
             if(finishedSince==0)finishedSince=now;
             if(now-finishedSince>config.get("exitLimit"))stop("次の階層に移動できなかったため停止");else schedule(config.get("poll"),id);
             return;
         }
-        if(floor.map()==MapDetector.TREASURE){
-            step=treasureFlow.next(now,config.get("tRetryDelay"),config.get("tRetryCount"));
-            if(step==1 && treasureFlow.hasTapped())trace("同じ宝物庫に滞在中：取得後タップを再試行");
-        }
-        MacroConfig.Step action=route[Math.min(step,route.length-1)];
+        execute(corridor[step],id);
+    }
+    private void execute(MacroConfig.Step action,int id){
         try{if(action.tap())tap(action,id);else move(action,id);}
         catch(IllegalArgumentException e){stop("スワイプ座標が画面外、または設定値が不正です");}
         catch(RuntimeException e){stop("移動操作の作成に失敗しました");}
@@ -182,17 +207,24 @@ public class MacroService extends AccessibilityService {
     private void afterAction(int id,MacroConfig.Step action){
         gestureBusy=false;
         if(!check(id))return;
-        if(action.tap() && floor.map()==MapDetector.TREASURE){treasureTaps++;treasureTapStatus="取得後タップ完了通知を受信（ゲーム内の効果は未確認）";}
         trace(mapName(floor.map())+" "+(step+1)+"番 "+(action.tap()?"タップ":"移動")+" 完了");
+        if(rewardTapInProgress){
+            rewardTapInProgress=false;rewardFlow.tapped();treasureTaps++;
+            treasureTapStatus="タップ完了・メッセージ消失確認待ち";
+            trace(treasureTapStatus);
+            schedule(Math.max(action.waitAfter(),config.get("rewardRetryDelay")),id);
+            return;
+        }
         if(floor.map()==MapDetector.CORRIDOR)step++;
-        else treasureFlow.completed(step,SystemClock.uptimeMillis());
+        else if(rewardFlow.exiting())step=(step+1)%exit.length;
+        else step=Math.min(step+1,approach.length-1);
         long delay=action.waitAfter();
         if(floor.map()==MapDetector.CORRIDOR && step==corridor.length)delay+=config.get("corridorEnd");
         schedule(delay,id);
     }
     private void tap(MacroConfig.Step action,int id){
         float x=width*action.x()/10000f,y=height*action.y()/10000f;
-        if(floor.map()==MapDetector.TREASURE)treasureTapStatus="タップ送信中";
+        if(rewardTapInProgress)treasureTapStatus="獲得メッセージへタップ送信中";
         trace(mapName(floor.map())+" "+(step+1)+"番 タップ開始 X="+Math.round(x)+" Y="+Math.round(y)+" "+action.duration()+"ms");
         Path p=new Path(); p.moveTo(x,y);
         send(new GestureDescription.StrokeDescription(p,0,action.duration()),id,()->afterAction(id,action));
