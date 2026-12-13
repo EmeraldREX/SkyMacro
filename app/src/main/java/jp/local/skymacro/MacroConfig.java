@@ -25,6 +25,13 @@ public final class MacroConfig {
         num("corridorEnd","回廊最後の追加待機 (ms)",800,0,30000);
         move("c0",0,500);move("c1",315,1200);tap("c2");move("c3",45,1300);move("c4",0,600);
         move("t0",0,3000);tap("t1");move("t2",0,2000);
+        // The treasure interaction is separate from the corridor skill.
+        pct("t1X","タップ X（画面幅 %）",5000,100,9900);
+        pct("t1Y","タップ Y（画面高さ %）",5000,100,9900);
+        num("t0Wait","取得後・タップ前の待機 (ms)",350,0,30000);
+        num("t1Duration","タップ長押し時間 (ms)",150,1,5000);
+        num("tRetryDelay","同じ宝物庫で再タップするまで (ms)",8000,1000,60000);
+        num("tRetryCount","取得後タップの追加試行上限 (回、0=無効)",2,0,5);
     }
     private static void move(String k,int angle,int duration){
         num(k+"Angle","方向 (度：0=上、90=右、180=下、270=左)",angle,0,359);
