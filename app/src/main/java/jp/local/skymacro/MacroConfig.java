@@ -32,6 +32,10 @@ public final class MacroConfig {
         num("t1Duration","タップ長押し時間 (ms)",150,1,5000);
         num("tRetryDelay","同じ宝物庫で再タップするまで (ms)",8000,1000,60000);
         num("tRetryCount","取得後タップの追加試行上限 (回、0=無効)",2,0,5);
+        pct("rewardX","獲得メッセージを閉じる X（%）",5000,100,9900);
+        pct("rewardY","獲得メッセージを閉じる Y（%）",8050,100,9900);
+        num("rewardRetryDelay","メッセージが残る場合の再試行間隔 (ms)",500,350,10000);
+        num("rewardMaxAttempts","メッセージを閉じる試行上限 (回)",10,1,30);
     }
     private static void move(String k,int angle,int duration){
         num(k+"Angle","方向 (度：0=上、90=右、180=下、270=左)",angle,0,359);
