@@ -4,7 +4,7 @@ public class MacroConfigTest {
     public static void main(String[] args){
         var d=new MacroConfig(MacroConfig.Field::def);
         check(d.corridor()[1].angle()==315 && d.corridor()[1].duration()==1200);
-        check(d.treasure()[1].tap() && d.treasure()[1].x()==5833);
+        check(d.treasure()[1].tap() && d.treasure()[1].x()==5000 && d.treasure()[1].y()==5000);
         check(d.corridor()[4].waitAfter()==100 && d.get("corridorEnd")==800);
         var c=new MacroConfig(f->switch(f.key()){case "c1Angle"->270;case "c1Duration"->1800;case "c1Wait"->500;case "t1X"->6500;case "poll"->1;default->f.def();});
         check(c.corridor()[1].angle()==270 && c.corridor()[1].duration()==1800 && c.corridor()[1].waitAfter()==500);
