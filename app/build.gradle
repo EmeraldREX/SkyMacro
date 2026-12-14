@@ -1,4 +1,7 @@
 plugins { id 'com.android.application' }
+def signingPath = System.getenv('SKYMACRO_KEYSTORE_PATH')
+def signingPassword = System.getenv('SKYMACRO_KEYSTORE_PASSWORD')
+if (signingPath && !signingPassword) throw new GradleException('Missing signing password')
 android {
     namespace 'jp.local.skymacro'
     compileSdk 35
@@ -6,8 +9,25 @@ android {
         applicationId 'jp.local.skymacro'
         minSdk 30
         targetSdk 35
-        versionCode 7
-        versionName '0.1.6'
+        versionCode 8
+        versionName '0.1.7'
+    }
+    signingConfigs {
+        if (signingPath) {
+            stable {
+                storeFile file(signingPath)
+                storeType 'PKCS12'
+                storePassword signingPassword
+                keyAlias 'skymacro'
+                keyPassword signingPassword
+            }
+        }
+    }
+    buildTypes {
+        release {
+            if (signingPath) signingConfig signingConfigs.stable
+            minifyEnabled false
+        }
     }
     compileOptions {
         sourceCompatibility JavaVersion.VERSION_17
