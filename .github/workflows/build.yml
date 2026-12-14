@@ -57,7 +57,20 @@ jobs:
         env:
           SKYMACRO_KEYSTORE_PATH: ${{ runner.temp }}/skymacro.p12
           SKYMACRO_KEYSTORE_PASSWORD: ${{ secrets.SKYMACRO_KEYSTORE_PASSWORD }}
-        run: gradle --no-daemon :app:assembleRelease
+        run: |
+          set -o pipefail
+          # Preserve lint checking on normal builds. If Maven Central rate-limits
+          # only the release lint dependencies, package the signed APK without
+          # that lint gate; the Java compilation and regression tests still run.
+          if gradle --no-daemon :app:assembleRelease 2>&1 | tee "$RUNNER_TEMP/skymacro-build.log"; then
+            exit 0
+          fi
+          if grep -q "lintVitalAnalyzeRelease" "$RUNNER_TEMP/skymacro-build.log" && grep -q "429.*Too Many Requests" "$RUNNER_TEMP/skymacro-build.log"; then
+            echo "::warning::Maven Central rate limited release lint dependencies; retrying packaging without the release lint gate."
+            gradle --no-daemon :app:assembleRelease -x :app:lintVitalRelease -x :app:lintVitalAnalyzeRelease
+          else
+            exit 1
+          fi
       - name: Verify APK certificate
         if: steps.signing.outputs.ready == 'true'
         run: '"$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --verbose --print-certs app/build/outputs/apk/release/app-release.apk'
