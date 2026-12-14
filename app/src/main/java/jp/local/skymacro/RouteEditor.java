@@ -61,7 +61,7 @@ final class RouteEditor extends LinearLayout {
                 distance=input("スワイプ距離（画面幅 %）",s.distance(),true);
             }
             duration=input(tap?"タップ長押し (ms)":"移動時間 (ms)",s.duration(),false);
-            wait=input("操作後の待機 (ms)",s.waitAfter(),false);
+            wait=input("操作後の待機 (ms、0=追加待機なし)",s.waitAfter(),false);
         }
         void paint(){selected.setText("方向： "+angle+"°");for(int i=0;i<arrows.size();i++){Button b=arrows.get(i);boolean on=directions.get(i)==angle;b.setBackgroundTintList(android.content.res.ColorStateList.valueOf(on?0xff315b9b:0xffe0e5ec));b.setTextColor(on?Color.WHITE:0xff20252b);}}
         EditText input(String name,int n,boolean pct){box.addView(label(name));EditText e=new EditText(getContext());e.setSingleLine();e.setTextColor(0xff20252b);e.setInputType(InputType.TYPE_CLASS_NUMBER|(pct?InputType.TYPE_NUMBER_FLAG_DECIMAL:0));e.setText(pct?BigDecimal.valueOf(n,2).stripTrailingZeros().toPlainString():""+n);box.addView(e);return e;}
