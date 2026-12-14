@@ -34,6 +34,8 @@ public class MacroService extends AccessibilityService {
     private final RewardFlow rewardFlow=new RewardFlow();
     private MacroConfig.Step[] approach, exit;
     private boolean rewardTapInProgress=false;
+    private long completedAt=-1, plannedWait=0;
+    private String waitReason="";
     private long lastCapture=0, unknownSince=0, finishedSince=0, floorSince=0;
     private MapDetector.Frame floor, candidate;
     private MacroConfig config=new MacroConfig(MacroConfig.Field::def);
@@ -94,8 +96,8 @@ public class MacroService extends AccessibilityService {
         treasure=config.treasure();
         approach=RouteStore.read(prefs,"approach",new MacroConfig.Step[]{treasure[0]});
         exit=RouteStore.read(prefs,"exit",new MacroConfig.Step[]{treasure[2]});
-        rewardFlow.reset();rewardTapInProgress=false;history.clear();runStarted=SystemClock.uptimeMillis();treasureTaps=0;treasureTapStatus="宝物庫未認識";
-        recordStatus("実行中");trace("開始");
+        rewardFlow.reset();rewardTapInProgress=false;completedAt=-1;plannedWait=0;history.clear();runStarted=SystemClock.uptimeMillis();treasureTaps=0;treasureTapStatus="宝物庫未認識";
+        recordStatus("実行中");trace("開始：回廊高速モード="+config.get("fastCorridor")+" 画像認識間隔="+config.get("poll")+"ms");
         control.setText("停止");
         schedule(0,generation);
     }
@@ -107,7 +109,7 @@ public class MacroService extends AccessibilityService {
     }
     private void recordStatus(String s){getSharedPreferences("MainActivity",0).edit().putString("lastStatus",s).apply();}
     private void trace(String message){
-        String line=String.format(java.util.Locale.ROOT,"+%.2fs %s",Math.max(0,SystemClock.uptimeMillis()-runStarted)/1000.0,message);
+        String line=String.format(java.util.Locale.ROOT,"+%.3fs %s",Math.max(0,SystemClock.uptimeMillis()-runStarted)/1000.0,message);
         history.addLast(line);while(history.size()>40)history.removeFirst();
         android.util.Log.d("SkyMacro",line);
         getSharedPreferences("MainActivity",0).edit().putString("history",String.join("\n",history)).putString("treasureTapStatus",treasureTapStatus).putInt("treasureTaps",treasureTaps).apply();
@@ -123,7 +125,7 @@ public class MacroService extends AccessibilityService {
     private void schedule(long delay,int id){if(valid(id))handler.postDelayed(()->capture(id),Math.max(0,delay));}
     private void capture(int id){
         if(!check(id))return;
-        long now=SystemClock.uptimeMillis(); long remaining=config.get("poll")-(now-lastCapture);
+        long now=SystemClock.uptimeMillis(); long remaining=TimingPolicy.captureRemaining(now,lastCapture,config.get("poll"));
         if(remaining>0){schedule(remaining,id);return;}
         lastCapture=now;
         try{
@@ -207,20 +209,42 @@ public class MacroService extends AccessibilityService {
     private void afterAction(int id,MacroConfig.Step action){
         gestureBusy=false;
         if(!check(id))return;
-        trace(mapName(floor.map())+" "+(step+1)+"番 "+(action.tap()?"タップ":"移動")+" 完了");
+        completedAt=SystemClock.uptimeMillis();
+        trace(mapName(floor.map())+" "+(step+1)+"番 "+(action.tap()?"タップ":"移動")+" 完了 設定待機="+action.waitAfter()+"ms");
         if(rewardTapInProgress){
             rewardTapInProgress=false;rewardFlow.tapped();treasureTaps++;
             treasureTapStatus="タップ完了・メッセージ消失確認待ち";
             trace(treasureTapStatus);
-            schedule(Math.max(action.waitAfter(),config.get("rewardRetryDelay")),id);
+            plannedWait=TimingPolicy.rewardWait(action.waitAfter(),config.get("rewardRetryDelay"));
+            waitReason="獲得メッセージ確認";
+            scheduleAfter(plannedWait,id,false);
             return;
         }
         if(floor.map()==MapDetector.CORRIDOR)step++;
         else if(rewardFlow.exiting())step=(step+1)%exit.length;
         else step=Math.min(step+1,approach.length-1);
-        long delay=action.waitAfter();
-        if(floor.map()==MapDetector.CORRIDOR && step==corridor.length)delay+=config.get("corridorEnd");
-        schedule(delay,id);
+        boolean isCorridor=floor.map()==MapDetector.CORRIDOR;
+        boolean last=isCorridor && step==corridor.length;
+        plannedWait=TimingPolicy.routeWait(action.waitAfter(),last,config.get("corridorEnd"));
+        boolean fast=TimingPolicy.fastNext(isCorridor,step,corridor.length,config.get("fastCorridor")!=0);
+        waitReason=fast?"高速・画像認識省略":last?"回廊終了・階層確認":"画像認識あり";
+        scheduleAfter(plannedWait,id,fast);
+    }
+    /** Schedule relative to the completion callback, not after logging work. */
+    private void scheduleAfter(long delay,int id,boolean fast){
+        if(!valid(id))return;
+        long remaining=TimingPolicy.waitRemaining(SystemClock.uptimeMillis(),completedAt,delay);
+        handler.postDelayed(()->{
+            if(!check(id))return;
+            if(!fast){capture(id);return;}
+            // Fast mode never crosses a planned floor boundary. Foreground and
+            // residence timeout checks remain active; no intermediate screenshot.
+            if(floor==null||floor.map()!=MapDetector.CORRIDOR||step>=corridor.length){capture(id);return;}
+            if(SystemClock.uptimeMillis()-floorSince>config.get("floorLimit")){
+                stop("同一階層の滞在上限に達したため停止");return;
+            }
+            execute(corridor[step],id);
+        },remaining);
     }
     private void tap(MacroConfig.Step action,int id){
         float x=width*action.x()/10000f,y=height*action.y()/10000f;
@@ -250,6 +274,11 @@ public class MacroService extends AccessibilityService {
         };
         handler.postDelayed(watchdog,stroke.getDuration()+config.get("watchdog"));
         try{
+            if(completedAt>=0){
+                long elapsed=SystemClock.uptimeMillis()-completedAt;
+                trace("操作間隔（完了通知→次の入力送信） "+elapsed+"ms / 指定待機="+plannedWait+"ms / "+waitReason);
+                completedAt=-1;
+            }
             boolean accepted=dispatchGesture(new GestureDescription.Builder().addStroke(stroke).build(),new GestureResultCallback(){
                 @Override public void onCompleted(GestureDescription g){
                     if(serial!=gestureSerial)return;
