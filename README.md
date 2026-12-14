@@ -36,3 +36,10 @@ JDK 17 / Gradle 8.9 / Android SDK 35 で `gradle :app:assembleDebug`。
 - 回廊の途中を高速実行するモード（初期値ON、OFFで従来の各操作後の画像認識）。回廊途中で予期せず階層が変わる場合はOFFを使用してください。
 - 操作完了通知から指定待機を計算し、待機中の処理時間を重複加算しません。操作間隔の実測値（次の入力送信直前まで）をログに追加。
 - 宝物庫の獲得メッセージ判定、階層切替、回廊最後の追加待機は維持します。0msは追加待機なしであり、Androidの処理時間は残ります。
+
+## v0.1.7: 上書き更新・設定バックアップ
+- CIの一時的なデバッグ署名による更新失敗を防ぐため、同じPKCS12署名鍵でリリースAPKを作成します。公開リポジトリに秘密鍵を置かないでください。
+- 初回のみ、WindowsでJDKとGitHub CLIを準備し、`gh auth login` 後に `powershell -ExecutionPolicy Bypass -File scripts/setup-signing.ps1` を実行。鍵とパスワードは端末内のLOCALAPPDATA/SkyMacroSigningに保存し、GitHub ActionsのSecretsへ登録します。以後は同じ鍵を必ず維持してください。未設定時はコンパイル確認のみでAPKは公開しません。
+- 古いデバッグAPKとの署名互換性はありません。削除前に、USBデバッグを許可したPCのコマンドプロンプトで `adb exec-out run-as jp.local.skymacro cat shared_prefs/MainActivity.xml > SkyMacro-settings.xml` を実行し、XMLを保存・確認してください。端末へコピーし、新版で「設定をファイルから復元」から選択できます。
+- 新版はJSONバックアップと旧XMLの復元に対応。設定・全ルートのみを対象とし、ログは含めません。ファイルはユーザーが選択した場所だけに読み書きします。
+- 署名鍵変更後は一度だけアンインストールが必要です。同じ鍵と増加するversionCodeで以後の更新が可能です。
