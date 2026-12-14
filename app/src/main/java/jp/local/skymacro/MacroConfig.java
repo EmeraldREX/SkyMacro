@@ -16,6 +16,7 @@ public final class MacroConfig {
         num("dragTime","指を動かす時間 (ms)",80,50,2000);
         num("settle","新しい階層の確認待機 (ms)",500,0,10000);
         num("poll","画像認識間隔 (ms)",350,350,5000);
+        num("fastCorridor","回廊の途中を高速実行 (1=ON、0=OFF)",1,0,1);
         num("retry","画面取得失敗時の待機 (ms)",500,350,10000);
         num("failures","画面取得の連続失敗上限 (回)",5,1,30);
         num("unknown","マップ不明時の停止まで (ms)",10000,1000,300000);
