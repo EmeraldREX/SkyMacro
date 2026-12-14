@@ -31,9 +31,42 @@ jobs:
           manager=$(find "$SDK/cmdline-tools" -path '*/bin/sdkmanager' -type f | sort -V | tail -1)
           test -n "$manager"
           "$manager" --sdk_root="$SDK" 'platforms;android-35' 'build-tools;35.0.0'
-      - name: Build debug APK
+      - name: Prepare persistent signing key
+        id: signing
+        env:
+          KEYSTORE_B64: ${{ secrets.SKYMACRO_KEYSTORE_B64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.SKYMACRO_KEYSTORE_PASSWORD }}
+        run: |
+          set -eu
+          if [ -z "$KEYSTORE_B64" ] && [ -z "$KEYSTORE_PASSWORD" ]; then
+            echo "ready=false" >> "$GITHUB_OUTPUT"
+            echo "::warning::Signing secrets not configured. Only a compile check will run; no installable artifact will be published."
+            exit 0
+          fi
+          test -n "$KEYSTORE_B64"
+          test -n "$KEYSTORE_PASSWORD"
+          umask 077
+          printf '%s' "$KEYSTORE_B64" | base64 --decode > "$RUNNER_TEMP/skymacro.p12"
+          keytool -list -storetype PKCS12 -keystore "$RUNNER_TEMP/skymacro.p12" -storepass:env KEYSTORE_PASSWORD -alias skymacro >/dev/null
+          echo "ready=true" >> "$GITHUB_OUTPUT"
+      - name: Compile check (no signing key yet)
+        if: steps.signing.outputs.ready != 'true'
         run: gradle --no-daemon :app:assembleDebug
+      - name: Build persistently signed APK
+        if: steps.signing.outputs.ready == 'true'
+        env:
+          SKYMACRO_KEYSTORE_PATH: ${{ runner.temp }}/skymacro.p12
+          SKYMACRO_KEYSTORE_PASSWORD: ${{ secrets.SKYMACRO_KEYSTORE_PASSWORD }}
+        run: gradle --no-daemon :app:assembleRelease
+      - name: Verify APK certificate
+        if: steps.signing.outputs.ready == 'true'
+        run: '"$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --verbose --print-certs app/build/outputs/apk/release/app-release.apk'
       - uses: actions/upload-artifact@v4
+        if: steps.signing.outputs.ready == 'true'
         with:
-          name: SkyMacro-0.1.6-debug
-          path: app/build/outputs/apk/debug/app-debug.apk
+          name: SkyMacro-0.1.7-signed
+          path: app/build/outputs/apk/release/app-release.apk
+          if-no-files-found: error
+      - name: Remove temporary signing key
+        if: always()
+        run: rm -f "$RUNNER_TEMP/skymacro.p12"
