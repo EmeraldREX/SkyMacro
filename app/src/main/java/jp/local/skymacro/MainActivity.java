@@ -28,7 +28,7 @@ public class MainActivity extends Activity {
         int p=(int)(20*getResources().getDisplayMetrics().density);body.setPadding(p,p,p,p);
         scroll.addView(body);scroll.setFitsSystemWindows(true);setContentView(scroll);
         body.setBackgroundColor(Color.WHITE);
-        text("天空マクロ v0.1.5",26);
+        text("天空マクロ v0.1.6",26);
         status=text("",14);
         button("直近の動作記録を表示・コピー",()->{
             String log=diagnostics();
@@ -45,7 +45,8 @@ public class MainActivity extends Activity {
         button("停止して操作ボタンを隠す",()->{MacroService s=MacroService.instance;if(s!=null){s.stopMacro();s.setControlVisible(false);}refresh();});
         button("設定を保存",this::save);
         text("共通設定",21);
-        for(String k:new String[]{"startX","startY","startHold","dragTime","settle","poll","retry","failures","unknown","floorLimit","exitLimit","watchdog","corridorEnd"})field(k);
+        for(String k:new String[]{"startX","startY","startHold","dragTime","settle","poll","fastCorridor","retry","failures","unknown","floorLimit","exitLimit","watchdog","corridorEnd"})field(k);
+        text("高速実行 ON：回廊の途中では画像認識を省略し、操作後の設定待機を優先します。途中で予期せず階層が変わる場合はOFFにしてください。宝物庫と階層の切替では常に画像認識します。0msでもAndroidの入力処理時間は発生します。",14);
         text("天空回廊",22);
         route("corridor",defaults.corridor(),true);
         text("天空宝物庫：取得までの移動",22);
